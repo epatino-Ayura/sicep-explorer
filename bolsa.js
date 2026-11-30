@@ -1,4 +1,4 @@
-// bolsa.js — Página "Precio de bolsa": filtros, indicadores, gráficos ECharts y CSV (todo en el navegador).
+// bolsa.js — Página "Precio de bolsa": filtros, indicadores, gráficos ECharts, Excel y CSV (todo en el navegador).
 (function () {
   "use strict";
   const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -164,15 +164,85 @@
   }
   const agendar = () => { clearTimeout(timer); timer = setTimeout(actualizar, 150); };
 
-  // --- CSV ---
-  function csv() {
-    const mk = mascara(), out = ["fecha,hora,precio,tipo_dia"];
-    for (const x of filtrar()) for (let h = 0; h < 24; h++) if (mk[h] && x.p[h] != null) out.push(`${x.f},${h + 1},${x.p[h]},${x.t}`);
-    const url = URL.createObjectURL(new Blob([out.join("\n") + "\n"], {type: "text/csv;charset=utf-8"}));
-    const a = document.createElement("a");
-    a.href = url; a.download = `precio_bolsa_${$("desde").value}_${$("hasta").value}.csv`;
+  // --- descargas ---
+  function bajar(blob, nombre) {
+    const url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = nombre;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  const nombreArchivo = ext => `precio_bolsa_${$("desde").value}_${$("hasta").value}.${ext}`;
+
+  // CSV para Excel en español: separador ";" y coma decimal (con BOM para tildes).
+  function csv() {
+    const mk = mascara(), out = ["fecha;hora;precio;tipo_dia"];
+    for (const x of filtrar()) for (let h = 0; h < 24; h++)
+      if (mk[h] && x.p[h] != null) out.push(`${x.f};${h + 1};${x.p[h].toFixed(2).replace(".", ",")};${x.t}`);
+    bajar(new Blob(["﻿" + out.join("\r\n") + "\r\n"], {type: "text/csv;charset=utf-8"}), nombreArchivo("csv"));
+  }
+
+  // Excel en matriz: una hoja por mes del filtro, días × P0–P23 ($/kWh), fila PROMEDIO con escala de color.
+  const EXCELJS = "https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js";
+  let cargaExcel = null;
+  function cargarExcelJS() {
+    if (window.ExcelJS) return Promise.resolve();
+    return cargaExcel || (cargaExcel = new Promise((ok, mal) => {
+      const s = document.createElement("script");
+      s.src = EXCELJS; s.onload = ok;
+      s.onerror = () => { cargaExcel = null; mal(new Error("no se pudo cargar ExcelJS")); };
+      document.head.appendChild(s);
+    }));
+  }
+  const FMT_PESOS = '_-"$"\\ * #,##0.00_-;\\-"$"\\ * #,##0.00_-;_-"$"\\ * "-"??_-;_-@_-';
+  const FMT_FECHA = "[$-240A]d\\-mmm;@";   // es-CO: «1-ene»
+  const BORDE = (() => { const l = {style: "thin", color: {argb: "FFBFBFBF"}}; return {top: l, left: l, bottom: l, right: l}; })();
+  const LETRA = {name: "Calibri", size: 11};
+  const col = n => n <= 26 ? String.fromCharCode(64 + n) : "A" + String.fromCharCode(38 + n);
+
+  function libroMatriz(filas, mk) {
+    const wb = new ExcelJS.Workbook(), porMes = new Map();
+    wb.creator = "SICEP"; wb.calcProperties.fullCalcOnLoad = true;
+    for (const x of filas) { if (!porMes.has(x.ym)) porMes.set(x.ym, []); porMes.get(x.ym).push(x); }
+    for (const ym of [...porMes.keys()].sort()) {
+      const dl = porMes.get(ym), [y, m] = ym.split("-").map(Number);
+      const ws = wb.addWorksheet(`${MESES[m - 1]} ${y}`, {views: [{state: "frozen", xSplit: 1, ySplit: 1, zoomScale: 90}],
+        pageSetup: {orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 1}});
+      ws.columns = [{width: 12}, ...Array.from({length: 24}, () => ({width: 12}))];
+      const enc = ws.addRow(["Fecha", ...Array.from({length: 24}, (_, h) => "P" + h)]);
+      enc.eachCell(c => { c.fill = {type: "pattern", pattern: "solid", fgColor: {argb: "FF1F3864"}};
+        c.font = {...LETRA, bold: true, color: {argb: "FFFFFFFF"}}; c.alignment = {horizontal: "center", vertical: "middle"}; c.border = BORDE; });
+      const suma = Array(24).fill(0), n = Array(24).fill(0);
+      for (const x of dl) {
+        const vals = Array.from({length: 24}, (_, h) => (mk[h] && x.p[h] != null) ? x.p[h] : null);
+        vals.forEach((v, h) => { if (v != null) { suma[h] += v; n[h]++; } });
+        const r = ws.addRow([new Date(Date.UTC(x.y, x.m - 1, +x.f.slice(8, 10))), ...vals]);
+        r.getCell(1).numFmt = FMT_FECHA; r.getCell(1).font = {...LETRA, bold: true}; r.getCell(1).alignment = {horizontal: "center"};
+        for (let c = 1; c <= 25; c++) { const k = r.getCell(c); k.border = BORDE; if (c > 1) { k.numFmt = FMT_PESOS; k.font = LETRA; } }
+      }
+      const ult = dl.length + 1;
+      const pr = ws.addRow(["PROMEDIO", ...Array.from({length: 24}, (_, h) =>
+        n[h] ? {formula: `AVERAGE(${col(h + 2)}2:${col(h + 2)}${ult})`, result: suma[h] / n[h]} : null)]);
+      pr.eachCell({includeEmpty: true}, (k, c) => { k.font = {...LETRA, bold: true}; k.border = BORDE;
+        if (c === 1) k.alignment = {horizontal: "center"}; else k.numFmt = FMT_PESOS; });
+      ws.addConditionalFormatting({ref: `B${ult + 1}:Y${ult + 1}`, rules: [{type: "colorScale", priority: 1,
+        cfvo: [{type: "min"}, {type: "percentile", value: 50}, {type: "max"}],
+        color: [{argb: "FF63BE7B"}, {argb: "FFFFEB84"}, {argb: "FFF8696B"}]}]});
+    }
+    return wb;
+  }
+
+  async function excel() {
+    const b = $("btn-xlsx"), filas = filtrar();
+    if (!filas.length) { $("aviso").hidden = false; $("aviso").textContent = "Sin datos para el filtro: no hay nada que descargar."; return; }
+    b.disabled = true; b.textContent = "Preparando Excel…";
+    try {
+      await cargarExcelJS();
+      const buf = await libroMatriz(filas, mascara()).xlsx.writeBuffer();
+      bajar(new Blob([buf], {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), nombreArchivo("xlsx"));
+    } catch (e) {
+      $("aviso").hidden = false;
+      $("aviso").textContent = `No se pudo generar el Excel (${e.message}). Revise su conexión o use «CSV».`;
+    } finally { b.disabled = false; b.textContent = "Descargar Excel"; }
   }
 
   // --- interfaz ---
@@ -202,6 +272,7 @@
     $("h1").innerHTML = $("h2").innerHTML = opc; $("h2").value = "24";
     for (const id of ["desde", "hasta", "tipo", "h1", "h2"]) $(id).addEventListener("change", agendar);
     $("franja").addEventListener("change", () => { $("pers").hidden = $("franja").value !== "pers"; agendar(); });
+    $("btn-xlsx").addEventListener("click", excel);
     $("btn-csv").addEventListener("click", csv);
     $("btn-todo").addEventListener("click", () => { $("desde").value = d.desde; $("hasta").value = d.hasta; actualizar(); });
     if (typeof window.echarts === "undefined") {
