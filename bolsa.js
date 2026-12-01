@@ -34,7 +34,11 @@
     const d0 = $("desde").value, d1 = $("hasta").value, tp = $("tipo").value;
     // con años seleccionados el rango de fechas no restringe (se desactiva en la interfaz)
     const usaRango = !est.anios.size;
-    return dias.filter(x => x.p && (!usaRango || ((!d0 || x.f >= d0) && (!d1 || x.f <= d1))) &&
+    // con meses seleccionados el rango cuenta por mes completo: «Nov» trae el mes entero, no solo los días que caen en el rango
+    const m0 = d0.slice(0, 7), m1 = d1.slice(0, 7), enRango = est.meses.size
+      ? x => (!m0 || x.ym >= m0) && (!m1 || x.ym <= m1)
+      : x => (!d0 || x.f >= d0) && (!d1 || x.f <= d1);
+    return dias.filter(x => x.p && (!usaRango || enRango(x)) &&
       (!est.anios.size || est.anios.has(x.y)) && (!est.meses.size || est.meses.has(x.m)) &&
       (tp === "todos" || x.t === tp));
   }
@@ -171,14 +175,16 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  const nombreArchivo = ext => `precio_bolsa_${$("desde").value}_${$("hasta").value}.${ext}`;
+  // el nombre dice las fechas reales que trae el archivo (con años seleccionados el rango de la interfaz no aplica)
+  const nombreArchivo = (ext, filas) => `precio_bolsa_${filas[0].f}_${filas[filas.length - 1].f}.${ext}`;
 
   // CSV para Excel en español: separador ";" y coma decimal (con BOM para tildes).
   function csv() {
-    const mk = mascara(), out = ["fecha;hora;precio;tipo_dia"];
-    for (const x of filtrar()) for (let h = 0; h < 24; h++)
+    const mk = mascara(), out = ["fecha;hora;precio;tipo_dia"], filas = filtrar();
+    if (!filas.length) { $("aviso").hidden = false; $("aviso").textContent = "Sin datos para el filtro: no hay nada que descargar."; return; }
+    for (const x of filas) for (let h = 0; h < 24; h++)
       if (mk[h] && x.p[h] != null) out.push(`${x.f};${h + 1};${x.p[h].toFixed(2).replace(".", ",")};${x.t}`);
-    bajar(new Blob(["﻿" + out.join("\r\n") + "\r\n"], {type: "text/csv;charset=utf-8"}), nombreArchivo("csv"));
+    bajar(new Blob(["﻿" + out.join("\r\n") + "\r\n"], {type: "text/csv;charset=utf-8"}), nombreArchivo("csv", filas));
   }
 
   // Excel en matriz: una hoja por mes del filtro, días × P0–P23 ($/kWh), fila PROMEDIO con escala de color.
@@ -238,7 +244,7 @@
     try {
       await cargarExcelJS();
       const buf = await libroMatriz(filas, mascara()).xlsx.writeBuffer();
-      bajar(new Blob([buf], {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), nombreArchivo("xlsx"));
+      bajar(new Blob([buf], {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), nombreArchivo("xlsx", filas));
     } catch (e) {
       $("aviso").hidden = false;
       $("aviso").textContent = `No se pudo generar el Excel (${e.message}). Revise su conexión o use «CSV».`;
@@ -259,12 +265,12 @@
   function iniciar(d) {
     D = d; dias = indexar(d);
     $("meta").textContent = `${fechaLarga(d.desde)} a ${fechaLarga(d.hasta)}`;
-    // inicio por defecto: 12 meses atrás (+1 día) con el día ajustado al fin de mes (29-feb -> 28-feb)
-    const [hy, hm, hd] = d.hasta.split("-").map(Number);
-    const ultimo = new Date(Date.UTC(hy - 1, hm, 0)).getUTCDate();
-    const fin = new Date(Date.UTC(hy - 1, hm - 1, Math.min(hd, ultimo) + 1));
+    // inicio por defecto: los últimos 12 meses calendario completos (día 1 del mes, 11 meses antes del último dato),
+    // así ningún mes queda partido en el Excel ni en los gráficos
+    const [hy, hm] = d.hasta.split("-").map(Number);
+    const fin = new Date(Date.UTC(hy, hm - 12, 1));
     $("desde").min = $("hasta").min = d.desde; $("desde").max = $("hasta").max = d.hasta;
-    $("desde").value = fin.toISOString().slice(0, 10); $("hasta").value = d.hasta;
+    $("desde").value = [fin.toISOString().slice(0, 10), d.desde].sort()[1]; $("hasta").value = d.hasta;
     const anios = [...new Set(dias.map(x => x.y))];
     chips("anios", anios.map(y => [y, y]), est.anios);
     chips("meses", MESES.map((t, i) => [i + 1, t]), est.meses);
